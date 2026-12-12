@@ -93,6 +93,14 @@ a.btn{display:inline-block;text-decoration:none;font-size:.9rem;border:1px solid
         <p class="note" id="enginenote"></p>
       </section>
 
+      <section class="card" id="proxycard" hidden>
+        <h2>Cloudflare প্রক্সি লিংক</h2>
+        <input type="text" id="proxy" placeholder="https://নাম.আপনার.workers.dev" autocomplete="off" inputmode="url" style="width:100%;font:inherit;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:10px">
+        <input type="password" id="proxypass" placeholder="পাসওয়ার্ড (দিয়ে থাকলে)" autocomplete="off" style="margin-top:8px">
+        <button id="saveproxy" style="margin-top:8px">সেভ করুন</button>
+        <p class="note">ব্রাউজার সরাসরি Microsoft-এর সার্ভারে যেতে পারে না, তাই একটা ফ্রি Cloudflare Worker মাঝখানে লাগে। বানানোর ধাপ README.txt-এ আছে।</p>
+      </section>
+
       <section class="card" id="keycard" hidden>
         <h2>ElevenLabs API key</h2>
         <input type="password" id="key" placeholder="sk_..." autocomplete="off">
@@ -202,33 +210,19 @@ a.btn{display:inline-block;text-decoration:none;font-size:.9rem;border:1px solid
     var d=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(String(t)+TOKEN));
     return Array.from(new Uint8Array(d)).map(function(b){return b.toString(16).padStart(2,'0')}).join('').toUpperCase();
   }
-  function edgeOnce(voice,inner,gecVal){
-    return new Promise(function(resolve,reject){
-      var lang=voice.split('-').slice(0,2).join('-'),parts=[],done=false;
-      var ws=new WebSocket('wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken='+TOKEN+'&ConnectionId='+uuid()+'&Sec-MS-GEC='+gecVal+'&Sec-MS-GEC-Version='+VER);
-      ws.binaryType='arraybuffer';
-      var timer=setTimeout(function(){fail(new Error('সময় শেষ: Edge সার্ভার সাড়া দেয়নি'))},40000);
-      function fail(e){if(!done){done=true;clearTimeout(timer);try{ws.close()}catch(x){}reject(e)}}
-      ws.onopen=function(){
-        var ts=new Date().toString();
-        ws.send('X-Timestamp:'+ts+'\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n'+JSON.stringify({context:{synthesis:{audio:{metadataoptions:{sentenceBoundaryEnabled:'false',wordBoundaryEnabled:'false'},outputFormat:'audio-24khz-48kbitrate-mono-mp3'}}}}));
-        ws.send('X-RequestId:'+uuid()+'\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:'+ts+'Z\r\nPath:ssml\r\n\r\n'+"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='"+lang+"'><voice name='"+voice+"'>"+inner+'</voice></speak>');
-      };
-      ws.onmessage=function(ev){
-        if(typeof ev.data==='string'){if(ev.data.indexOf('Path:turn.end')>=0){done=true;clearTimeout(timer);ws.close();resolve(parts)}}
-        else{var dv=new DataView(ev.data),hl=dv.getUint16(0),head=new TextDecoder().decode(new Uint8Array(ev.data,2,hl));
-          if(head.indexOf('Path:audio')>=0)parts.push(ev.data.slice(2+hl))}
-      };
-      ws.onerror=function(){fail(new Error('Edge সংযোগ হয়নি। এই ইঞ্জিন ব্রাউজার থেকে ব্লক হতে পারে। "ফোনের নিজস্ব ভয়েস" ইঞ্জিন বেছে নিন।'))};
-      ws.onclose=function(){if(!done)fail(new Error('Edge সংযোগ হঠাৎ বন্ধ হয়েছে। অন্য ইঞ্জিন চেষ্টা করুন।'))};
-    });
+  async function edgeOnce(voice,inner){
+    var base=(ls('vs-proxy')||'').trim();
+    if(!base)throw new Error('আগে ওপরের ঘরে Cloudflare প্রক্সি লিংক দিন।');
+    var r=await fetch(base,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({voice:voice,inner:inner,pass:ls('vs-pass')||''})});
+    if(!r.ok){var j=await r.json().catch(function(){return{}});throw new Error(j.error||('প্রক্সি ত্রুটি '+r.status))}
+    return [await r.arrayBuffer()];
   }
   async function genEdge(text){
     var segs=parse(text);if(!segs.some(function(s){return s.type==='text'}))throw new Error('পড়ার মতো কোনো লেখা নেই।');
     var chunks=buildChunks(segs,{rate:+$('rate').value,pitch:+$('pitch').value,volume:+$('vol').value}),all=[];
     for(var i=0;i<chunks.length;i++){
       setStatus('অডিও তৈরি হচ্ছে… ('+(i+1)+'/'+chunks.length+')');
-      var g=await gec(),p=await edgeOnce($('voice').value,chunks[i],g);all=all.concat(p);
+      var p=await edgeOnce($('voice').value,chunks[i]);all=all.concat(p);
     }
     return new Blob(all,{type:'audio/mpeg'});
   }
@@ -300,11 +294,12 @@ a.btn{display:inline-block;text-decoration:none;font-size:.9rem;border:1px solid
   function applyEngine(){
     var e=engine();ls('vs-engine',e);stopDevice();
     $('keycard').hidden=e!=='eleven';
+    $('proxycard').hidden=e!=='edge';
     document.querySelectorAll('.el').forEach(function(x){x.hidden=e!=='eleven'});
     $('elset').hidden=e!=='eleven';$('basicset').hidden=e==='eleven';
     renderTags(e==='eleven'?TAGS_EL:TAGS_FREE);
     $('tagnote').textContent=e==='eleven'?'আসল আবেগের ট্যাগ শুধু Eleven v3 মডেলে চলে।':'একটা ট্যাগ পরের ট্যাগ বা [normal] পর্যন্ত চলে। [laughs] এখানে শুধু ছোট বিরতি।';
-    $('enginenote').textContent={edge:'কোনো key লাগে না, সীমা নেই। ইন্টারনেট লাগে। ব্রাউজার ব্লক করলে পরের অপশন নিন।',
+    $('enginenote').textContent={edge:'কোনো key বা টাকা লাগে না, সীমা নেই। একবার ফ্রি Cloudflare প্রক্সি বানাতে হয়।',
       device:'ফোন বা কম্পিউটারের নিজের ভয়েস, ইন্টারনেট ছাড়াও চলে, কিন্তু ফাইল ডাউনলোড হয় না।',
       eleven:'সবচেয়ে ভালো মান, কিন্তু প্রতিটি অডিও ক্রেডিট খরচ করে।'}[e];
     $('gen').textContent=e==='device'?'শুনুন':'অডিও তৈরি করুন';
@@ -314,6 +309,8 @@ a.btn{display:inline-block;text-decoration:none;font-size:.9rem;border:1px solid
     else loadElVoices();
   }
   $('engine').onchange=applyEngine;
+  $('proxy').value=ls('vs-proxy')||'';$('proxypass').value=ls('vs-pass')||'';
+  $('saveproxy').onclick=function(){ls('vs-proxy',$('proxy').value.trim());ls('vs-pass',$('proxypass').value);setStatus('প্রক্সি সেভ হয়েছে।')};
   $('savekey').onclick=function(){var k=$('key').value.trim();if(k){ls('vs-key',k);$('key').value='';loadElVoices()}};
   var se=ls('vs-engine');if(se)$('engine').value=se;
 
